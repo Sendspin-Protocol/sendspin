@@ -6,6 +6,7 @@ import time
 from types import SimpleNamespace
 
 from aiosendspin.client import AudioFormat, PCMFormat
+from aiosendspin.models.core import StreamClearMessage, StreamClearPayload
 from aiosendspin.models.types import AudioCodec
 
 import sendspin.audio_connector as audio_connector
@@ -210,6 +211,21 @@ def test_visualizer_stream_start_does_not_clear_audio_worker(monkeypatch) -> Non
         assert worker.running
 
     asyncio.run(exercise())
+
+
+def test_stream_clear_only_clears_audio_when_it_names_the_player(monkeypatch) -> None:
+    monkeypatch.setattr(audio_connector, "_AudioSyncWorker", _FakeWorker)
+    _FakeWorker.instances.clear()
+
+    handler = AudioStreamHandler(audio_device=SimpleNamespace(index=0, name="Fake Device"))
+    client = _FakeClient()
+    handler.attach_client(client)
+    on_clear = client.stream_clear_listeners[0]
+
+    on_clear(StreamClearMessage(StreamClearPayload(roles=["visualizer"])))
+    assert _FakeWorker.instances[0].cleared is False
+    on_clear(StreamClearMessage(StreamClearPayload(roles=["player"])))
+    assert _FakeWorker.instances[0].cleared is True
 
 
 def test_attach_client_replaces_previous_client_listeners(monkeypatch) -> None:

@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from aiosendspin.models.core import StreamClearMessage, StreamClearPayload
 from aiosendspin.models.visualizer import VisualizerFrame
 
 from sendspin.visualizer_connector import BeatHandler, PeakHandler, VisualizerHandler
@@ -78,7 +79,7 @@ def test_stream_clear_drops_stale_f_peak() -> None:
         on_clear = client.stream_clear_listeners[0]
 
         on_data([VisualizerFrame(timestamp_us=1, f_peak_freq=440)])
-        on_clear(None)
+        on_clear(StreamClearMessage(StreamClearPayload()))
         on_data([VisualizerFrame(timestamp_us=2, spectrum=[1, 2, 3])])
         await asyncio.sleep(0.02)  # let the scheduled emission fire
 

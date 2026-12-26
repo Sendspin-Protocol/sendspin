@@ -199,8 +199,8 @@ sendspin --url ws://192.168.1.100:8080/sendspin
 ```
 
 The player follows the Sendspin 1.0 spec, so it needs a server built on it, such as
-Music Assistant 2.10.7 or newer (or another server on aiosendspin 10). Older servers refuse
-the connection.
+Music Assistant 2.10.14 or newer (or another server on aiosendspin 11). It can't
+connect to older servers.
 
 **List available servers on the network:**
 ```bash
