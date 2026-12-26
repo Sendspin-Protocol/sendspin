@@ -36,10 +36,19 @@ Support for Chromecast devices requires installation of extra dependencies:
 uv tool install 'sendspin[cast]'
 ```
 
+On a Linux desktop, media keys and the desktop's own player controls (MPRIS) also need an extra:
+```bash
+uv tool install 'sendspin[mpris]'
+```
+
+To install both, use `'sendspin[cast,mpris]'`.
+
 **With pip:**
 ```bash
 pip install sendspin
 ```
+
+The same extras work here, for example `pip install 'sendspin[mpris]'`.
 
 ## Try it without installation
 
@@ -163,7 +172,7 @@ Settings are stored in `~/.config/sendspin/`:
 | `force_audio_format` | boolean | TUI/daemon | Advertise only `audio_format` as supported (`--force-audio-format`, default: false). Requires `audio_format` |
 | `log_level` | string | All | Logging level: DEBUG, INFO, WARNING, ERROR, CRITICAL |
 | `listen_port` | integer | daemon/serve | Listen port (`--port`, default: 8927) |
-| `use_mpris` | boolean | TUI/daemon | Enable MPRIS integration (default: true) |
+| `use_mpris` | boolean | TUI/daemon | Enable MPRIS integration (default: true). Needs the [`mpris` extra](#installation) |
 | `use_hardware_volume` | boolean | TUI/daemon | Control hardware/system output volume instead of software volume (`--hardware-volume true/false`). Default: on for daemon (if available), off for TUI |
 | `max_volume` | integer | TUI/daemon | Output volume 1-100 that full volume plays at (`--max-volume`, default: 100). The server still sees 0-100 |
 | `keep_device_open` | integer or string | TUI/daemon | Seconds the audio device stays open after playback stops, or `"always"` (`--keep-device-open`, default: 0). See [Keeping the audio device open](#keeping-the-audio-device-open) |

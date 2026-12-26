@@ -21,7 +21,7 @@ jobs:
       - name: Set up Python
         run: uv python install 3.12
       - name: Install dependencies
-        run: uv sync --extra test
+        run: uv sync --extra test --extra mpris
       - name: Lint with pre-commit
         run: SKIP=no-commit-to-branch uv run pre-commit run --all-files
 
@@ -40,6 +40,6 @@ jobs:
       - name: Set up Python
         run: uv python install 3.12
       - name: Install dependencies
-        run: uv sync --extra test
+        run: uv sync --extra test --extra mpris
       - name: Test with pytest
         run: uv run pytest

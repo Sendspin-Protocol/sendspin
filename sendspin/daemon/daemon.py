@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Literal
 from aiosendspin.client import PairingSupport, SendspinClient
 from aiosendspin.models.core import ServerCommandPayload
 from aiosendspin.models.player import ClientHelloPlayerSupport, SupportedAudioFormat
-from aiosendspin_mpris import MPRIS_AVAILABLE, SendspinMpris
 from aiosendspin.models.types import PairAbortReason, PlayerCommand, Roles
 
 from sendspin.audio_devices import (
@@ -23,11 +22,13 @@ from sendspin.audio_devices import (
 from sendspin.audio_connector import AudioStreamHandler
 from sendspin.connections import ClientConnections
 from sendspin.hooks import run_hook
+from sendspin.mpris import load_mpris
 from sendspin.settings import ClientSettings
 from sendspin.utils import create_task, get_device_info
 
 if TYPE_CHECKING:
     from aiosendspin.noise import ClientPairingStore, Identity
+    from aiosendspin_mpris import SendspinMpris
 
     from sendspin.volume_controller import VolumeController
 
@@ -85,7 +86,7 @@ class SendspinDaemon:
         """Create a new SendspinClient instance."""
         assert self._audio_handler is not None
         client_roles = [Roles.PLAYER]
-        if MPRIS_AVAILABLE and self._args.use_mpris:
+        if self._args.use_mpris and load_mpris() is not None:
             client_roles.extend([Roles.METADATA, Roles.CONTROLLER])
 
         supported_formats = detect_supported_audio_formats(self._args.audio_device)
@@ -235,8 +236,8 @@ class SendspinDaemon:
         self._audio_handler.attach_client(client)
         client.add_server_command_listener(self._handle_server_command)
         client.add_pairing_abort_listener(self._handle_pairing_abort)
-        if MPRIS_AVAILABLE and self._args.use_mpris:
-            self._mpris = SendspinMpris(client)
+        if self._args.use_mpris and (mpris := load_mpris()) is not None:
+            self._mpris = mpris(client)
             self._mpris.start()
 
     async def _handle_disconnect(self) -> None:

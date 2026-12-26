@@ -291,7 +291,7 @@ def _add_player_runtime_options(target: ArgumentTarget, *, suppress_defaults: bo
         "--disable-mpris",
         action="store_true",
         default=argparse.SUPPRESS if suppress_defaults else False,
-        help="Disable MPRIS integration",
+        help="Disable MPRIS integration (only active with the optional 'mpris' extra)",
     )
     target.add_argument(
         "--hardware-volume",
@@ -663,7 +663,7 @@ def _build_parser() -> argparse.ArgumentParser:
     daemon_parser.add_argument(
         "--disable-mpris",
         action="store_true",
-        help="Disable MPRIS integration",
+        help="Disable MPRIS integration (only active with the optional 'mpris' extra)",
     )
     daemon_parser.add_argument(
         "--max-volume",

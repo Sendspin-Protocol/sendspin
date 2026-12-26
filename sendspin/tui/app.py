@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from aiosendspin.models.metadata import MetadataStatePayload
     from aiosendspin.noise import ClientPairingStore, Identity
+    from aiosendspin_mpris import SendspinMpris
 
     from sendspin.volume_controller import VolumeController
 
@@ -50,7 +51,6 @@ from aiosendspin.models.visualizer import (
     VisualizerSpectrum,
     VisualizerStatePayload,
 )
-from aiosendspin_mpris import MPRIS_AVAILABLE, SendspinMpris
 from PIL.Image import Image as PILImage
 
 from sendspin.artwork_connector import ArtworkHandler
@@ -63,6 +63,7 @@ from sendspin.audio_devices import (
 from sendspin.connections import RETRYABLE_CONNECTION_ERRORS
 from sendspin.discovery import DiscoveredServer, ServiceDiscovery
 from sendspin.hooks import run_hook
+from sendspin.mpris import load_mpris
 from sendspin.settings import ClientSettings
 from sendspin.tui.artwork import detect_support as detect_artwork_support
 from sendspin.tui.keyboard import keyboard_loop
@@ -465,8 +466,8 @@ class SendspinApp:
             )
             self._artwork_handler.attach_client(self._client)
 
-        if MPRIS_AVAILABLE and self._args.use_mpris:
-            self._mpris = SendspinMpris(self._client)
+        if self._args.use_mpris and (mpris := load_mpris()) is not None:
+            self._mpris = mpris(self._client)
             self._mpris.start()
 
     def _detach_client(self) -> None:
