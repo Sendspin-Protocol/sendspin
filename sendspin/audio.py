@@ -202,6 +202,11 @@ class AudioPlayer:
         # Track expected next chunk timestamp for intelligent gap/overlap handling
         self._expected_next_timestamp: int | None = None
 
+        # Set by clear_from() until the audio that replaces the dropped audio comes, and
+        # whether the output ran out of audio and played silence in the meantime
+        self._replacement_expected = False
+        self._output_ran_dry = False
+
         # Underrun tracking
         self._underrun_count = 0
         self._last_buffer_warning_us = 0
@@ -365,6 +370,8 @@ class AudioPlayer:
         self._current_chunk = None
         self._current_chunk_offset = 0
         self._expected_next_timestamp = None
+        self._replacement_expected = False
+        self._output_ran_dry = False
         self._underrun_count = 0
         self._queued_duration_us = 0
         # Reset timing calibration for fresh start
@@ -393,6 +400,41 @@ class AudioPlayer:
         self._frames_dropped_since_log = 0
         self._callback_time_total_us = 0
         self._callback_count = 0
+
+    def clear_from(self, server_timestamp_us: int) -> None:
+        """
+        Drop the queued audio chunks that start at or after a server timestamp.
+
+        The earlier audio keeps playing on the same timeline. A chunk the output
+        already took still plays, and audio submitted afterwards is trimmed up to
+        where the kept audio ends. If the output runs out of audio before that audio
+        is submitted, it starts afresh at its own time.
+
+        Args:
+            server_timestamp_us: Server timestamp to clear from.
+        """
+        audio_format = self._format
+        if self._closed or audio_format is None:
+            return
+
+        self._output_ran_dry = False
+        self._replacement_expected = True
+
+        dropped_from_us: int | None = None
+        dropped_duration_us = 0
+        # The queue's own lock keeps the audio callback from taking a chunk meanwhile.
+        with self._queue.mutex:
+            chunks = self._queue.queue
+            while chunks and chunks[-1].server_timestamp_us >= server_timestamp_us:
+                chunk = chunks.pop()
+                dropped_from_us = chunk.server_timestamp_us
+                chunk_frames = len(chunk.audio_data) // audio_format.frame_size
+                dropped_duration_us += (chunk_frames * 1_000_000) // audio_format.sample_rate
+        if dropped_from_us is None:
+            return
+        # Queued audio has no gaps, so the kept audio ends where the dropped audio started.
+        self._expected_next_timestamp = dropped_from_us
+        self._queued_duration_us = max(0, self._queued_duration_us - dropped_duration_us)
 
     def _audio_callback(  # noqa: PLR0915
         self,
@@ -704,6 +746,7 @@ class AudioPlayer:
                     self._initialize_current_chunk()
                 except queue.Empty:
                     # No more data - pad with silence
+                    self._output_ran_dry = True
                     silence_bytes = total_bytes_needed - bytes_written
                     result[bytes_written:] = b"\x00" * silence_bytes
                     break
@@ -1157,6 +1200,13 @@ class AudioPlayer:
             )
             return
 
+        if self._replacement_expected:
+            self._replacement_expected = False
+            if self._output_ran_dry:
+                # The output already played silence, so the time of this chunk has partly
+                # passed: start afresh at the chunk instead of queueing it behind that.
+                self.clear()
+
         now_us = self._now_us()
 
         # On first real chunk, schedule start time aligned to server timeline
@@ -1218,7 +1268,7 @@ class AudioPlayer:
         # Handle gap: insert silence to fill the gap
         elif server_timestamp_us > self._expected_next_timestamp:
             gap_us = server_timestamp_us - self._expected_next_timestamp
-            gap_frames = (gap_us * self._format.sample_rate) // 1_000_000
+            gap_frames = self._nearest_frame_count(gap_us)
             silence_bytes = gap_frames * self._format.frame_size
             silence = b"\x00" * silence_bytes
             self._queue.put_nowait(
@@ -1239,7 +1289,7 @@ class AudioPlayer:
         # Handle overlap: trim the start of the chunk
         elif server_timestamp_us < self._expected_next_timestamp:
             overlap_us = self._expected_next_timestamp - server_timestamp_us
-            overlap_frames = (overlap_us * self._format.sample_rate) // 1_000_000
+            overlap_frames = self._nearest_frame_count(overlap_us)
             trim_bytes = overlap_frames * self._format.frame_size
             if trim_bytes < len(payload):
                 payload = payload[trim_bytes:]
@@ -1290,6 +1340,13 @@ class AudioPlayer:
             self._queue.qsize(),
             self._queued_duration_us / 1_000_000,
         )
+
+    def _nearest_frame_count(self, duration_us: int) -> int:
+        """Return the number of frames closest to a duration."""
+        # Timestamps are cut off to whole microseconds, so a duration can fall just short of
+        # its frames.
+        assert self._format is not None
+        return (duration_us * self._format.sample_rate + 500_000) // 1_000_000
 
     def _to_device_channel_order(self, payload: bytes | bytearray) -> bytes | bytearray:
         """Return PCM audio with its channels in the order the device takes them."""
