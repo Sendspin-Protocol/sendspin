@@ -15,7 +15,6 @@ classifiers = [
 ]
 dependencies = [
   "aiosendspin[server]~=12.0.0",
-  "aiosendspin-mpris~=3.0.0",
   "av>=15.0.0",
   "numpy>=1.26.0",
   "pillow>=10.0.0",
@@ -42,6 +41,7 @@ sendspin = "sendspin.cli:main"
 
 [project.optional-dependencies]
 cast = ["pychromecast>=14.0.0"]
+mpris = ["aiosendspin-mpris~=3.0"]
 test = [
   "codespell==2.4.1",
   "mypy==1.18.2",

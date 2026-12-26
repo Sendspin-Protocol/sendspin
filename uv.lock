@@ -1418,7 +1418,6 @@ version = "0.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosendspin", extra = ["server"] },
-    { name = "aiosendspin-mpris" },
     { name = "av" },
     { name = "numpy" },
     { name = "pillow" },
@@ -1434,6 +1433,9 @@ dependencies = [
 cast = [
     { name = "pychromecast" },
 ]
+mpris = [
+    { name = "aiosendspin-mpris" },
+]
 test = [
     { name = "codespell" },
     { name = "mypy" },
@@ -1447,7 +1449,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "aiosendspin", extras = ["server"], specifier = "~=12.0.0" },
-    { name = "aiosendspin-mpris", specifier = "~=3.0.0" },
+    { name = "aiosendspin-mpris", marker = "extra == 'mpris'", specifier = "~=3.0" },
     { name = "av", specifier = ">=15.0.0" },
     { name = "codespell", marker = "extra == 'test'", specifier = "==2.4.1" },
     { name = "mypy", marker = "extra == 'test'", specifier = "==1.18.2" },
@@ -1466,7 +1468,7 @@ requires-dist = [
     { name = "sounddevice", specifier = ">=0.4.6" },
     { name = "textual-image", specifier = ">=0.13.0" },
 ]
-provides-extras = ["cast", "test"]
+provides-extras = ["cast", "mpris", "test"]
 
 [[package]]
 name = "sounddevice"
