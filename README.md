@@ -330,10 +330,16 @@ When no advertised format is one every Sendspin server must support (`flac` at 1
 
 When the audio device takes six or eight channels, the player also offers 5.1 and 7.1 formats to the server, listed after the stereo formats. The server decides what it sends: Music Assistant, for example, sends stereo until you choose 5.1 or 7.1 in the settings of the player. `sendspin audio-devices list` shows how many channels each device takes.
 
-On Linux, the player sends 5.1 and 7.1 to ALSA devices in ALSA's standard channel order: front left, front right, rear left, rear right, center, LFE, and for 7.1 side left and side right. HDMI outputs, `surround51`, `surround71`, `pulse` and `pipewire` all take this order.
+On Linux, the player sends 5.1 and 7.1 to ALSA devices in ALSA's standard channel order: front left, front right, rear left, rear right, center, LFE, and for 7.1 side left and side right. These devices take that order:
 
-- A USB sound card opened directly (a device with `hw:` in its name) usually takes the center and LFE before the rear channels, so those would play on the wrong speakers. Use `pulse`, `pipewire`, `surround51` or `surround71` for it instead.
-- `default`, `pulse` and `pipewire` usually take six and eight channels even when the speakers are stereo, and mix them down.
+- PipeWire and PulseAudio devices (`default`, `pulse`, `pipewire`). They usually take six and eight channels even when the speakers are stereo, and mix them down.
+- `surround51` and `surround71`.
+- The HDMI outputs of PC graphics and onboard audio (Intel, AMD, Nvidia).
+
+These devices take another order, so the center, LFE and rear channels play on the wrong speakers:
+
+- A USB sound card opened directly (a device with `hw:` in its name). Play through PipeWire or PulseAudio instead.
+- HDMI on boards that use the kernel's generic HDMI codec, such as a Raspberry Pi. These take front left, front right, LFE, center, then the rear channels. 5.1 and 7.1 are not supported on these boards yet: use stereo.
 
 On macOS and Windows, the channels go to the device in the order the server sends them: front left, front right, center, LFE, then the surround channels.
 
