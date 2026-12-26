@@ -202,6 +202,11 @@ class AudioPlayer:
         # Track expected next chunk timestamp for intelligent gap/overlap handling
         self._expected_next_timestamp: int | None = None
 
+        # Set by clear_from() until the audio that replaces the dropped audio comes, and
+        # whether the output ran out of audio and played silence in the meantime
+        self._replacement_expected = False
+        self._output_ran_dry = False
+
         # Underrun tracking
         self._underrun_count = 0
         self._last_buffer_warning_us = 0
@@ -365,6 +370,8 @@ class AudioPlayer:
         self._current_chunk = None
         self._current_chunk_offset = 0
         self._expected_next_timestamp = None
+        self._replacement_expected = False
+        self._output_ran_dry = False
         self._underrun_count = 0
         self._queued_duration_us = 0
         # Reset timing calibration for fresh start
@@ -400,7 +407,8 @@ class AudioPlayer:
 
         The earlier audio keeps playing on the same timeline. A chunk the output
         already took still plays, and audio submitted afterwards is trimmed up to
-        where the kept audio ends.
+        where the kept audio ends. If the output runs out of audio before that audio
+        is submitted, it starts afresh at its own time.
 
         Args:
             server_timestamp_us: Server timestamp to clear from.
@@ -408,6 +416,9 @@ class AudioPlayer:
         audio_format = self._format
         if self._closed or audio_format is None:
             return
+
+        self._output_ran_dry = False
+        self._replacement_expected = True
 
         dropped_from_us: int | None = None
         dropped_duration_us = 0
@@ -735,6 +746,7 @@ class AudioPlayer:
                     self._initialize_current_chunk()
                 except queue.Empty:
                     # No more data - pad with silence
+                    self._output_ran_dry = True
                     silence_bytes = total_bytes_needed - bytes_written
                     result[bytes_written:] = b"\x00" * silence_bytes
                     break
@@ -1188,14 +1200,12 @@ class AudioPlayer:
             )
             return
 
-        if (
-            self._expected_next_timestamp is not None
-            and self._nearest_frame_count(server_timestamp_us - self._expected_next_timestamp) > 0
-            and self.is_drained()
-        ):
-            # The output ran out of audio and already played part of this gap as silence,
-            # so start afresh at this chunk instead of filling the whole gap.
-            self.clear()
+        if self._replacement_expected:
+            self._replacement_expected = False
+            if self._output_ran_dry:
+                # The output already played silence, so the time of this chunk has partly
+                # passed: start afresh at the chunk instead of queueing it behind that.
+                self.clear()
 
         now_us = self._now_us()
 

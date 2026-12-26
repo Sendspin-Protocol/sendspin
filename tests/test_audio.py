@@ -425,7 +425,7 @@ def test_gap_while_audio_is_queued_is_filled_with_silence() -> None:
     assert played == [*range(1, 21), *[0] * 20, *[121] * 10]
 
 
-def test_gap_after_the_output_ran_dry_starts_afresh() -> None:
+def test_gap_after_the_output_ran_dry_is_filled_with_silence() -> None:
     player = _mono_player()
     _submit_chunks(player, first_value=1, chunks=2)
     # The device plays all of the audio and then 15 ms of silence.
@@ -433,10 +433,38 @@ def test_gap_after_the_output_ran_dry_starts_afresh() -> None:
 
     player.submit(1_000_000 + 4 * _CHUNK_US, (121).to_bytes(2, "little") * 10)
 
-    # No silence is queued for the gap: the new audio is scheduled at its own time.
-    assert [len(chunk.audio_data) // 2 for chunk in player._queue.queue] == [10]  # noqa: SLF001
+    assert _play(player, 30) == [*[0] * 20, *[121] * 10]
+
+
+@pytest.mark.parametrize("gap_us", [0, 2 * _CHUNK_US], ids=["at-the-cut", "after-a-gap"])
+def test_replacement_after_the_output_ran_dry_starts_afresh(gap_us: int) -> None:
+    player = _mono_player()
+    _submit_chunks(player, first_value=1, chunks=4)
+    player.clear_from(1_000_000 + 2 * _CHUNK_US)
+    # The device plays the audio before the cut and then 15 ms of silence.
+    assert _play(player, 35) == [*range(1, 21), *[0] * 15]
+
+    replacement_us = 1_000_000 + 2 * _CHUNK_US + gap_us
+    player.submit(replacement_us, (121).to_bytes(2, "little") * 10)
+    player.submit(replacement_us + _CHUNK_US, (122).to_bytes(2, "little") * 10)
+
+    # The replacement is scheduled at its own time, without silence queued ahead of it.
     assert player._playback_state is PlaybackState.WAITING_FOR_START  # noqa: SLF001
-    assert player._scheduled_start_loop_time_us == 1_000_000 + 4 * _CHUNK_US  # noqa: SLF001
+    assert player._scheduled_start_loop_time_us == replacement_us  # noqa: SLF001
+    assert _play(player, 20) == [*[121] * 10, *[122] * 10]
+
+
+def test_replacement_before_the_output_ran_dry_keeps_the_timeline() -> None:
+    player = _mono_player()
+    _submit_chunks(player, first_value=1, chunks=4)
+    player.clear_from(1_000_000 + 2 * _CHUNK_US)
+    # The device took all of the audio before the cut and has not asked for more yet.
+    played = _play(player, 20)
+
+    player.submit(1_000_000 + 3 * _CHUNK_US, (121).to_bytes(2, "little") * 10)
+    played += _play(player, 20)
+
+    assert played == [*range(1, 21), *[0] * 10, *[121] * 10]
 
 
 def test_replacement_at_44100_hz_repeats_no_frame_the_device_took() -> None:

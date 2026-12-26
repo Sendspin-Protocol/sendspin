@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -20,6 +23,7 @@ from player_loopback import (
 
 import sendspin.daemon.daemon as daemon_module
 from sendspin.audio import AudioPlayer
+from sendspin.audio_connector import AudioStreamHandler
 from sendspin.serve.server import SendspinPlayerServer
 
 _ORIGINAL = 1
@@ -38,6 +42,30 @@ def exact_output(monkeypatch: pytest.MonkeyPatch) -> None:
     # The fake device asks for audio from a sleep loop, whose jitter reads as a sync error.
     # Keep the sync correction from dropping or repeating single frames for that.
     monkeypatch.setattr(AudioPlayer, "_CORRECTION_DEADBAND_US", 10**9)
+
+
+class _AudioDelivery:
+    """The way of audio chunks to the player, which can hold them back like a slow network."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        deliver = AudioStreamHandler._on_audio_chunk
+        self._held: list[Callable[[], None]] | None = None
+
+        def deliver_or_hold(handler: AudioStreamHandler, *chunk: Any) -> None:
+            if self._held is None:
+                deliver(handler, *chunk)
+            else:
+                self._held.append(partial(deliver, handler, *chunk))
+
+        monkeypatch.setattr(AudioStreamHandler, "_on_audio_chunk", deliver_or_hold)
+
+    def hold(self) -> None:
+        self._held = []
+
+    def release(self) -> None:
+        held, self._held = self._held or [], None
+        for deliver in held:
+            deliver()
 
 
 def _audio(source: int, first_frame: int, frames: int) -> bytes:
@@ -214,6 +242,18 @@ async def test_audio_the_device_already_took_plays_on_after_a_timestamped_clear(
     _assert_switched_seamlessly(output, taken_until_frame, taken_until_frame + sample_rate // 2)
 
 
+def _assert_replacement_plays_on_time(
+    output: RecordingOutputStream, first_position_us: int, device_to_server_us: float
+) -> None:
+    """Check that the first replacement frame the device plays is on the server timeline."""
+    sources, positions = _played(output)
+    first_sound = int(np.flatnonzero(_frames(output).any(axis=1))[0])
+    first_replacement = sources.index(_REPLACEMENT)
+    played_at_us = output.played_at(first_sound + first_replacement) * 1_000_000
+    due_at_us = first_position_us + positions[first_replacement] * 1_000_000 / SAMPLE_RATE
+    assert abs(played_at_us + device_to_server_us - due_at_us) < 5_000
+
+
 async def test_late_replacement_plays_at_its_own_time(tmp_path: Path) -> None:
     async with connected_player(tmp_path, 2) as server:
         stream, _, output = await _start_stream(server)
@@ -233,12 +273,31 @@ async def test_late_replacement_plays_at_its_own_time(tmp_path: Path) -> None:
         stream.stop()
 
     assert replacement_start_us > cut_us
-    sources, positions = _played(output)
-    first_sound = int(np.flatnonzero(_frames(output).any(axis=1))[0])
-    first_replacement = sources.index(_REPLACEMENT)
-    played_at_us = output.played_at(first_sound + first_replacement) * 1_000_000
-    due_at_us = replacement_start_us + positions[first_replacement] * 1_000_000 / SAMPLE_RATE
-    assert abs(played_at_us + device_to_server_us - due_at_us) < 5_000
+    _assert_replacement_plays_on_time(output, replacement_start_us, device_to_server_us)
+
+
+async def test_replacement_delivered_late_plays_at_its_own_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    delivery = _AudioDelivery(monkeypatch)
+    async with connected_player(tmp_path, 2) as server:
+        stream, stream_start_us, output = await _start_stream(server)
+        cut_us = next(
+            start
+            for start in _buffered_chunk_starts(output)
+            if start >= server.clock.now_us() + 1_000_000
+        )
+
+        delivery.hold()
+        await _replace_from(stream, cut_us, stream_start_us)
+        # The device ran out of the audio before the cut when the replacement reaches the player.
+        await _play_until(server, cut_us)
+        device_to_server_us = server.clock.now_us() - time.monotonic() * 1_000_000
+        delivery.release()
+        await _play_until(server, cut_us + 500_000)
+        stream.stop()
+
+    _assert_replacement_plays_on_time(output, stream_start_us, device_to_server_us)
 
 
 @pytest.mark.usefixtures("exact_output")
