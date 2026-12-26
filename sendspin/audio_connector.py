@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
-from aiosendspin.models.core import StreamStartMessage
+from aiosendspin.models.core import StreamClearMessage, StreamStartMessage
 from aiosendspin.models.types import AudioCodec
 
 from sendspin.audio import AudioPlayer
@@ -591,8 +591,9 @@ class AudioStreamHandler:
             self._device_close.cancel()
             self._device_close = None
 
-    def _on_stream_clear(self, roles: list[str] | None) -> None:
+    def _on_stream_clear(self, message: StreamClearMessage) -> None:
         """Handle stream clear by clearing audio queue (e.g., for seek operations)."""
+        roles = message.payload.roles
         if roles is None or "player" in roles:
             self._clear_audio_worker()
 

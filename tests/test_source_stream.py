@@ -41,30 +41,23 @@ class _FakeCapture:
         self.timestamps.append(capture_timestamp_us)
 
 
-class _FakeConnection:
-    def __init__(self) -> None:
-        self.signals: list[SignalState] = []
-        self.refuse_next = False
-
-    async def send_source_signal(self, signal: SignalState) -> None:
-        if self.refuse_next:
-            self.refuse_next = False
-            raise RuntimeError("Source role is not active")
-        self.signals.append(signal)
-
-
 class _FakeClient:
     """Records the source-related calls a SourceStreamer makes."""
 
     def __init__(self) -> None:
         self.capture = _FakeCapture()
         self.capture_error: Exception | None = None
-        self._admitted_connection = _FakeConnection()
+        self.source_signal = SignalState.ABSENT
+        self.signals: list[SignalState] = []
 
     def create_source_capture(self, _audio_format: object) -> _FakeCapture:
         if self.capture_error is not None:
             raise self.capture_error
         return self.capture
+
+    async def set_source_signal(self, signal: SignalState) -> None:
+        self.source_signal = signal
+        self.signals.append(signal)
 
     def now_us(self) -> int:
         # Each frame is fed 27 ms after the previous one, later than its 20 ms length.
@@ -231,44 +224,16 @@ async def test_signal_starts_after_half_a_second_and_ends_after_five() -> None:
     absent, present = SignalState.ABSENT, SignalState.PRESENT
 
     for pcm, expected in (
-        (_silence(20), [absent]),
-        (_loud(400), [absent]),
-        (_loud(100), [absent, present]),
-        (_silence(4900), [absent, present]),
-        (_loud(20), [absent, present]),
-        (_silence(5000), [absent, present, absent]),
+        (_silence(20), []),
+        (_loud(400), []),
+        (_loud(100), [present]),
+        (_silence(4900), [present]),
+        (_loud(20), [present]),
+        (_silence(5000), [present, absent]),
     ):
         streamer._maybe_report_signal(pcm)  # noqa: SLF001
         await asyncio.sleep(0)
-        assert client._admitted_connection.signals == expected
-
-
-async def test_reports_signal_captured_before_connecting() -> None:
-    """A signal that started before the connection reaches the server once connected."""
-    streamer, client = _make()
-    connection = client._admitted_connection
-    client._admitted_connection = None  # type: ignore[assignment]
-
-    streamer._maybe_report_signal(_loud(500))  # noqa: SLF001
-    client._admitted_connection = connection
-    streamer._maybe_report_signal(_loud(20))  # noqa: SLF001
-    await asyncio.sleep(0)
-
-    assert connection.signals == [SignalState.PRESENT]
-
-
-async def test_retries_signal_the_connection_refused() -> None:
-    """A signal refused before the source role is active is sent again."""
-    streamer, client = _make()
-    connection = client._admitted_connection
-    connection.refuse_next = True
-
-    streamer._maybe_report_signal(_loud(500))  # noqa: SLF001
-    await asyncio.sleep(0)
-    streamer._maybe_report_signal(_loud(20))  # noqa: SLF001
-    await asyncio.sleep(0)
-
-    assert connection.signals == [SignalState.PRESENT]
+        assert client.signals == expected
 
 
 async def test_handle_source_command_dispatches_start_stop() -> None:

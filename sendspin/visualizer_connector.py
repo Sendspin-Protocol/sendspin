@@ -12,6 +12,7 @@ from aiosendspin.models.visualizer import BeatTiming, VisualizerFrame
 
 if TYPE_CHECKING:
     from aiosendspin.client import SendspinClient
+    from aiosendspin.models.core import StreamClearMessage
 
 logger = logging.getLogger(__name__)
 
@@ -111,8 +112,9 @@ class VisualizerHandler:
         # the previous stream can't survive into the next one.
         self.reset()
 
-    def _on_stream_clear(self, roles: list[str] | None) -> None:
+    def _on_stream_clear(self, message: StreamClearMessage) -> None:
         """Handle stream clear for visualizer role."""
+        roles = message.payload.roles
         if roles is not None and "visualizer" not in roles:
             return
         self.reset()
@@ -252,8 +254,9 @@ class BeatHandler:
         if self._on_schedule is not None:
             self._on_schedule([])
 
-    def _on_stream_clear(self, roles: list[str] | None) -> None:
+    def _on_stream_clear(self, message: StreamClearMessage) -> None:
         """Handle stream clear for visualizer role."""
+        roles = message.payload.roles
         if roles is not None and "visualizer" not in roles:
             return
         self._cancel_timer()
@@ -371,8 +374,9 @@ class PeakHandler:
             return
         self.reset()
 
-    def _on_stream_clear(self, roles: list[str] | None) -> None:
+    def _on_stream_clear(self, message: StreamClearMessage) -> None:
         """Handle stream clear for visualizer role."""
+        roles = message.payload.roles
         if roles is not None and "visualizer" not in roles:
             return
         self.reset()

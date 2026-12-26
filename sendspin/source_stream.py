@@ -24,7 +24,6 @@ from sendspin.utils import create_task
 
 if TYPE_CHECKING:
     from aiosendspin.client import SendspinClient
-    from aiosendspin.client.connection import SendspinConnection
     from aiosendspin.client.source import SourceCapture
     from aiosendspin.models.core import ServerCommandPayload
 
@@ -72,7 +71,6 @@ class SourceStreamer:
         self._signal = SignalState.ABSENT
         self._above_us = 0
         self._below_us = 0
-        self._last_signal: SignalState | None = None
         self._command_lock = asyncio.Lock()
         self._start_error: Exception | None = None
 
@@ -105,7 +103,6 @@ class SourceStreamer:
     async def reset(self) -> None:
         """Clear streaming state (e.g., on disconnect)."""
         await self._end_stream()
-        self._last_signal = None
 
     async def _begin_stream(self) -> None:
         async with self._command_lock:
@@ -161,11 +158,8 @@ class SourceStreamer:
 
     def _maybe_report_signal(self, pcm: bytes) -> None:
         self._detect_signal(pcm)
-        connection = self._client._admitted_connection  # noqa: SLF001
-        if connection is None or self._signal == self._last_signal:
-            return
-        self._last_signal = self._signal
-        create_task(self._send_signal(connection, self._signal))
+        if self._signal != self._client.source_signal:
+            create_task(self._report_signal(self._signal))
 
     def _detect_signal(self, pcm: bytes) -> None:
         cfg = self._config
@@ -181,12 +175,12 @@ class SourceStreamer:
             if self._below_us >= _SIGNAL_RELEASE_US:
                 self._signal = SignalState.ABSENT
 
-    async def _send_signal(self, connection: SendspinConnection, signal: SignalState) -> None:
+    async def _report_signal(self, signal: SignalState) -> None:
         try:
-            await connection.send_source_signal(signal)
-        except RuntimeError:
-            # Retried with the next frame, for example once the server activates the source role.
-            self._last_signal = None
+            await self._client.set_source_signal(signal)
+        except RuntimeError as err:
+            # The client keeps the signal and reports it on the next connection.
+            logger.debug("Could not send the source signal: %s", err)
 
     async def _stream_sine(self) -> None:
         cfg = self._config
