@@ -18,6 +18,7 @@ from sendspin.audio_devices import (
     detect_supported_audio_formats,
     list_openable_alsa_devices,
     output_channel_order,
+    parse_audio_format,
     resolve_audio_device,
     warn_if_no_required_format,
 )
@@ -254,3 +255,16 @@ def test_warn_if_no_required_format(
         warn_if_no_required_format([fmt])
 
     assert bool(caplog.records) == warns
+
+
+@pytest.mark.parametrize("channels", [1, 2, 6, 8])
+def test_parse_audio_format_accepts_the_documented_channel_counts(channels: int) -> None:
+    assert parse_audio_format(f"flac:48000:24:{channels}") == SupportedAudioFormat(
+        codec=AudioCodec.FLAC, channels=channels, sample_rate=48000, bit_depth=24
+    )
+
+
+@pytest.mark.parametrize("channels", [-1, 0, 3, 4, 5, 7, 9])
+def test_parse_audio_format_rejects_other_channel_counts(channels: int) -> None:
+    with pytest.raises(ValueError, match=f"Unsupported channel count '{channels}'"):
+        parse_audio_format(f"pcm:48000:16:{channels}")

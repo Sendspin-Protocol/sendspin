@@ -141,8 +141,8 @@ def detect_supported_audio_formats(
 
     Returns formats for both PCM (raw) and FLAC (compressed) codecs. FLAC formats
     are preferred and listed first since they reduce bandwidth. FLAC decoding is
-    done client-side before playback. 5.1 and 7.1 formats come after all others, so a
-    server that takes the first format sends stereo.
+    done client-side before playback. All stereo and mono formats come before the 5.1 and
+    7.1 formats, so a server that takes the first format never sends 5.1 or 7.1.
 
     Args:
         device: Audio device to check formats against.
@@ -256,6 +256,10 @@ def parse_audio_format(format_str: str) -> SupportedAudioFormat:
         channels = int(channels_str)
     except ValueError:
         raise ValueError(f"Invalid channel count '{channels_str}'. Expected an integer.") from None
+    if channels not in (1, 2, 6, 8):
+        raise ValueError(
+            f"Unsupported channel count '{channels}'. Supported: 1 (mono), 2 (stereo), 6 (5.1), 8 (7.1)"
+        )
 
     return SupportedAudioFormat(
         codec=codec, channels=channels, sample_rate=sample_rate, bit_depth=bit_depth
