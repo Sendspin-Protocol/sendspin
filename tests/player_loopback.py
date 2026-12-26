@@ -36,9 +36,9 @@ class RecordingOutputStream:
     def __init__(
         self, *, samplerate: int, channels: int, dtype: str, blocksize: int, callback, **_
     ) -> None:
-        assert samplerate == SAMPLE_RATE
         self.opened.append(self)
         self.written = bytearray()
+        self.samplerate = samplerate
         self.channels = channels
         self.sample_size = {"int16": 2, "int24": 3}[dtype]
         self.player = callback.__self__

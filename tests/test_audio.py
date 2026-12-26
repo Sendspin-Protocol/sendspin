@@ -323,19 +323,23 @@ def test_start_output_starts_stream_below_startup_buffer(monkeypatch) -> None:
 _CHUNK_US = 10_000
 
 
-def _mono_player() -> AudioPlayer:
-    """Return a 1 kHz mono player, so a frame lasts a millisecond."""
+def _mono_player(sample_rate: int = 1_000) -> AudioPlayer:
+    """Return a mono player, at 1 kHz unless told otherwise, so a frame lasts a millisecond."""
     player = AudioPlayer(lambda ts: ts, lambda ts: ts, now_us=lambda: 0)
-    player._format = PCMFormat(sample_rate=1_000, channels=1, bit_depth=16)  # noqa: SLF001
+    player._format = PCMFormat(sample_rate=sample_rate, channels=1, bit_depth=16)  # noqa: SLF001
     return player
 
 
-def _submit_chunks(player: AudioPlayer, first_value: int, chunks: int) -> None:
-    """Submit chunks of ten frames from 1 s on, each frame one more than the frame before it."""
+def _submit_chunks(
+    player: AudioPlayer, first_value: int, chunks: int, chunk_frames: int = 10
+) -> None:
+    """Submit chunks from 1 s on, each frame one more than the frame before it."""
+    sample_rate = player._format.sample_rate  # noqa: SLF001
     for chunk in range(chunks):
-        values = range(first_value + chunk * 10, first_value + (chunk + 1) * 10)
+        values = range(first_value + chunk * chunk_frames, first_value + (chunk + 1) * chunk_frames)
         player.submit(
-            1_000_000 + chunk * _CHUNK_US, b"".join(value.to_bytes(2, "little") for value in values)
+            1_000_000 + chunk * chunk_frames * 1_000_000 // sample_rate,
+            b"".join(value.to_bytes(2, "little") for value in values),
         )
 
 
@@ -408,3 +412,25 @@ def test_clear_from_keeps_the_playback_and_sync_state() -> None:
     player.clear_from(1_000_000 + 2 * _CHUNK_US)
 
     assert state() == before == (PlaybackState.PLAYING, 1_000_000, 1_005_000, 1, 480, 3_000)
+
+
+def test_replacement_at_44100_hz_repeats_no_frame_the_device_took() -> None:
+    # A chunk of 1102 frames lasts 24988.66 us, and timestamps are whole microseconds.
+    player = _mono_player(sample_rate=44_100)
+    _submit_chunks(player, first_value=1, chunks=3, chunk_frames=1_102)
+    played = _play(player, 10)
+
+    player.clear_from(1_000_000)
+    _submit_chunks(player, first_value=10_001, chunks=3, chunk_frames=1_102)
+    played += _play(player, 2 * 1_102 - 10)
+
+    assert played == [*range(1, 1_103), *range(11_103, 12_205)]
+
+
+def test_gap_at_44100_hz_is_filled_with_silence_for_every_missing_frame() -> None:
+    player = _mono_player(sample_rate=44_100)
+    player.submit(1_000_000, (1).to_bytes(2, "little") * 1_102)
+    # Two chunks of 1102 frames are missing.
+    player.submit(1_000_000 + 3 * 1_102 * 1_000_000 // 44_100, (2).to_bytes(2, "little") * 1_102)
+
+    assert _play(player, 4 * 1_102) == [*[1] * 1_102, *[0] * 2_204, *[2] * 1_102]

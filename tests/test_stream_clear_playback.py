@@ -21,7 +21,6 @@ import sendspin.daemon.daemon as daemon_module
 from sendspin.audio import AudioPlayer
 from sendspin.serve.server import SendspinPlayerServer
 
-_FORMAT = AudioFormat(SAMPLE_RATE, 16, 2)
 _ORIGINAL = 1
 _REPLACEMENT = 2
 _SILENCE = 0
@@ -30,9 +29,13 @@ _SILENCE = 0
 @pytest.fixture(autouse=True)
 def _fake_audio_device(monkeypatch: pytest.MonkeyPatch) -> None:
     use_recording_output(monkeypatch)
+
+
+@pytest.fixture
+def exact_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the output compare exactly, frame by frame."""
     # The fake device asks for audio from a sleep loop, whose jitter reads as a sync error.
-    # Keep the sync correction from dropping or repeating single frames for that, so the
-    # output compares exactly.
+    # Keep the sync correction from dropping or repeating single frames for that.
     monkeypatch.setattr(AudioPlayer, "_CORRECTION_DEADBAND_US", 10**9)
 
 
@@ -45,9 +48,13 @@ def _audio(source: int, first_frame: int, frames: int) -> bytes:
     return audio.tobytes()
 
 
+def _frames(output: RecordingOutputStream) -> np.ndarray:
+    return np.frombuffer(bytes(output.written), dtype="<i2").reshape(-1, 2)
+
+
 def _played(output: RecordingOutputStream) -> tuple[list[int], list[int]]:
     """Return the source and position of every frame played from the first to the last sound."""
-    frames = np.frombuffer(bytes(output.written), dtype="<i2").reshape(-1, 2).astype(np.int64)
+    frames = _frames(output).astype(np.int64)
     sounding = np.flatnonzero(frames.any(axis=1))
     frames = frames[sounding[0] : sounding[-1] + 1]
     sources = frames[:, 1] >> 12
@@ -55,23 +62,26 @@ def _played(output: RecordingOutputStream) -> tuple[list[int], list[int]]:
     return sources.tolist(), np.where(sources == _SILENCE, -1, positions).tolist()
 
 
-def _frame_at(timestamp_us: int, stream_start_us: int) -> int:
-    return (timestamp_us - stream_start_us) * SAMPLE_RATE // 1_000_000
+def _frame_at(timestamp_us: int, stream_start_us: int, sample_rate: int = SAMPLE_RATE) -> int:
+    return round((timestamp_us - stream_start_us) * sample_rate / 1_000_000)
 
 
 async def _start_stream(
-    server: SendspinPlayerServer, codec: AudioCodec = AudioCodec.PCM
+    server: SendspinPlayerServer,
+    codec: AudioCodec = AudioCodec.PCM,
+    sample_rate: int = SAMPLE_RATE,
 ) -> tuple[PushStream, int, RecordingOutputStream]:
     """Buffer six seconds of original audio and return once the device plays it."""
+    audio_format = AudioFormat(sample_rate, 16, 2)
     async with asyncio.timeout(10):
         while not server.connected_clients:
             await asyncio.sleep(0.01)
         [peer] = server.connected_clients
         while (player := peer.role("player@v1")) is None:
             await asyncio.sleep(0.01)
-        assert player.set_preferred_format(_FORMAT, codec)
+        assert player.set_preferred_format(audio_format, codec)
         stream = peer.group.start_stream()
-        stream.prepare_audio(_audio(_ORIGINAL, 0, 6 * SAMPLE_RATE), _FORMAT)
+        stream.prepare_audio(_audio(_ORIGINAL, 0, 6 * sample_rate), audio_format)
         stream_start_us = await stream.commit_audio()
         while not RecordingOutputStream.opened or not any(RecordingOutputStream.opened[0].written):
             await asyncio.sleep(0.05)
@@ -80,14 +90,25 @@ async def _start_stream(
 
 def _buffered_chunk_starts(output: RecordingOutputStream) -> list[int]:
     """Return the server timestamps of the chunks the player holds for the device."""
-    return [chunk.server_timestamp_us for chunk in list(output.player._queue.queue)]
+    queued = list(output.player._queue.queue)
+    return [chunk.server_timestamp_us for chunk in queued if chunk.audio_data]
 
 
-async def _replace_from(stream: PushStream, cut_us: int, stream_start_us: int) -> None:
+def _replacement_is_buffered(output: RecordingOutputStream) -> bool:
+    """Return whether the next audio the player holds for the device is replacement audio."""
+    queued = [chunk.audio_data for chunk in list(output.player._queue.queue) if chunk.audio_data]
+    return bool(queued) and queued[0][3] >> 4 == _REPLACEMENT
+
+
+async def _replace_from(
+    stream: PushStream, cut_us: int, stream_start_us: int, sample_rate: int = SAMPLE_RATE
+) -> None:
     """Cut the stream at a timestamp and commit three seconds of replacement audio from it."""
     assert await stream.clear_from(cut_us)
-    cut_frame = _frame_at(cut_us, stream_start_us)
-    stream.prepare_audio(_audio(_REPLACEMENT, cut_frame, 3 * SAMPLE_RATE), _FORMAT)
+    cut_frame = _frame_at(cut_us, stream_start_us, sample_rate)
+    stream.prepare_audio(
+        _audio(_REPLACEMENT, cut_frame, 3 * sample_rate), AudioFormat(sample_rate, 16, 2)
+    )
     assert await stream.commit_audio() == cut_us
 
 
@@ -110,12 +131,16 @@ def _assert_switched_seamlessly(
     )
 
 
-@pytest.mark.parametrize("codec", [AudioCodec.PCM, AudioCodec.FLAC])
+@pytest.mark.usefixtures("exact_output")
+@pytest.mark.parametrize(
+    ("codec", "sample_rate"),
+    [(AudioCodec.PCM, 48_000), (AudioCodec.FLAC, 48_000), (AudioCodec.FLAC, 44_100)],
+)
 async def test_timestamped_clear_replaces_buffered_audio_without_a_gap(
-    tmp_path: Path, codec: AudioCodec
+    tmp_path: Path, codec: AudioCodec, sample_rate: int
 ) -> None:
     async with connected_player(tmp_path, 2) as server:
-        stream, stream_start_us, output = await _start_stream(server, codec)
+        stream, stream_start_us, output = await _start_stream(server, codec, sample_rate)
         playback_started = output.player._playback_started_loop_time_us
         cut_us = next(
             start
@@ -123,15 +148,16 @@ async def test_timestamped_clear_replaces_buffered_audio_without_a_gap(
             if start >= server.clock.now_us() + 1_000_000
         )
 
-        await _replace_from(stream, cut_us, stream_start_us)
+        await _replace_from(stream, cut_us, stream_start_us, sample_rate)
         await _play_until(server, cut_us + 500_000)
         stream.stop()
 
-    cut_frame = _frame_at(cut_us, stream_start_us)
-    _assert_switched_seamlessly(output, cut_frame, cut_frame + SAMPLE_RATE // 2)
+    cut_frame = _frame_at(cut_us, stream_start_us, sample_rate)
+    _assert_switched_seamlessly(output, cut_frame, cut_frame + sample_rate // 2)
     assert output.player._playback_started_loop_time_us == playback_started != 0
 
 
+@pytest.mark.usefixtures("exact_output")
 async def test_timestamped_clear_beyond_the_buffered_audio_keeps_all_of_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -156,40 +182,45 @@ async def test_timestamped_clear_beyond_the_buffered_audio_keeps_all_of_it(
     _assert_switched_seamlessly(output, cut_frame, cut_frame + SAMPLE_RATE // 2)
 
 
+@pytest.mark.usefixtures("exact_output")
+@pytest.mark.parametrize("sample_rate", [48_000, 44_100])
 async def test_audio_the_device_already_took_plays_on_after_a_timestamped_clear(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sample_rate: int
 ) -> None:
     # The device takes audio half a second before it plays, more than the lead of a cut.
     monkeypatch.setattr(RecordingOutputStream, "output_latency", 0.5)
 
     async with connected_player(tmp_path, 2) as server:
-        stream, stream_start_us, output = await _start_stream(server)
-        # Hold the device until the replacement arrived, which is a matter of timing otherwise.
+        stream, stream_start_us, output = await _start_stream(server, sample_rate=sample_rate)
+        chunk_starts = _buffered_chunk_starts(output)
+        await asyncio.sleep(0.4)
+        # Hold the device, so that what it took stays the same until the replacement arrived.
         output.hold()
-        buffered = _buffered_chunk_starts(output)
-        taken_until_us = buffered[0]
-        cut_us = taken_until_us - 6 * (buffered[1] - buffered[0])
-
-        await _replace_from(stream, cut_us, stream_start_us)
-        async with asyncio.timeout(5):
-            while not _buffered_chunk_starts(output):
-                await asyncio.sleep(0.01)
-        output.release()
+        try:
+            taken = chunk_starts.index(_buffered_chunk_starts(output)[0])
+            assert taken >= 6
+            taken_until_us, cut_us = chunk_starts[taken], chunk_starts[taken - 6]
+            await _replace_from(stream, cut_us, stream_start_us, sample_rate)
+            async with asyncio.timeout(5):
+                while not _replacement_is_buffered(output):
+                    await asyncio.sleep(0.01)
+        finally:
+            output.release()
         await _play_until(server, taken_until_us)
         stream.stop()
 
-    taken_until_frame = _frame_at(taken_until_us, stream_start_us)
-    assert taken_until_frame > _frame_at(cut_us, stream_start_us)
-    _assert_switched_seamlessly(output, taken_until_frame, taken_until_frame + SAMPLE_RATE // 2)
+    taken_until_frame = _frame_at(taken_until_us, stream_start_us, sample_rate)
+    _assert_switched_seamlessly(output, taken_until_frame, taken_until_frame + sample_rate // 2)
 
 
+@pytest.mark.usefixtures("exact_output")
 async def test_plain_clear_drops_all_buffered_audio(tmp_path: Path) -> None:
     async with connected_player(tmp_path, 2) as server:
         stream, stream_start_us, output = await _start_stream(server)
         cleared_at_frame = _frame_at(server.clock.now_us(), stream_start_us)
 
         stream.clear()
-        stream.prepare_audio(_audio(_REPLACEMENT, 0, SAMPLE_RATE), _FORMAT)
+        stream.prepare_audio(_audio(_REPLACEMENT, 0, SAMPLE_RATE), AudioFormat(SAMPLE_RATE, 16, 2))
         await _play_until(server, await stream.commit_audio() + 500_000)
         stream.stop()
 

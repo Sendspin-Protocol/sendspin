@@ -58,7 +58,11 @@ async def _play(
         await asyncio.sleep(0.2)
         stream.stop()
     [output] = opened
-    assert (output.channels, output.sample_size * 8) == (channels, bit_depth)
+    assert (output.samplerate, output.channels, output.sample_size * 8) == (
+        SAMPLE_RATE,
+        channels,
+        bit_depth,
+    )
     return output
 
 
