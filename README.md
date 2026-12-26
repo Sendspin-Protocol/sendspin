@@ -308,7 +308,7 @@ The format string uses the pattern `codec:sample_rate:bit_depth:channels`:
 - **codec**: `flac` (compressed, preferred) or `pcm` (uncompressed)
 - **sample_rate**: Sample rate in Hz (e.g., `44100`, `48000`, `96000`)
 - **bit_depth**: Bits per sample (`16` or `24`)
-- **channels**: Channel count (`1` for mono, `2` for stereo)
+- **channels**: Channel count (`1` for mono, `2` for stereo, `6` for 5.1, `8` for 7.1)
 
 The specified format is validated against the audio device on startup. If the device doesn't support it, the player will exit with an error.
 
@@ -325,6 +325,17 @@ sendspin daemon --audio-format flac:48000:24:2 --force-audio-format
 ```
 
 When no advertised format is one every Sendspin server must support (`flac` at 16 or 24 bit or `pcm` at 16 bit, at 44100 or 48000 Hz with 1 or 2 channels), Sendspin logs a warning at startup, since some servers may then send no audio. The TUI writes this log to `sendspin.log` in the current directory.
+
+### 5.1 and 7.1 Audio
+
+When the audio device takes six or eight channels, the player also offers 5.1 and 7.1 formats to the server, listed after the stereo formats. The server decides what it sends: Music Assistant, for example, sends stereo until you choose 5.1 or 7.1 in the settings of the player. `sendspin audio-devices list` shows how many channels each device takes.
+
+On Linux, the player sends 5.1 and 7.1 to ALSA devices in ALSA's standard channel order: front left, front right, rear left, rear right, center, LFE, and for 7.1 side left and side right. HDMI outputs, `surround51`, `surround71`, `pulse` and `pipewire` all take this order.
+
+- A USB sound card opened directly (a device with `hw:` in its name) usually takes the center and LFE before the rear channels, so those would play on the wrong speakers. Use `pulse`, `pipewire`, `surround51` or `surround71` for it instead.
+- `default`, `pulse` and `pipewire` usually take six and eight channels even when the speakers are stereo, and mix them down.
+
+On macOS and Windows, the channels go to the device in the order the server sends them: front left, front right, center, LFE, then the surround channels.
 
 ### System Volume Control
 

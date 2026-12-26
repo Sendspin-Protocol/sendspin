@@ -17,6 +17,7 @@ from sendspin.audio_devices import (
     _try_alsa_device,
     detect_supported_audio_formats,
     list_openable_alsa_devices,
+    output_channel_order,
     resolve_audio_device,
     warn_if_no_required_format,
 )
@@ -177,6 +178,57 @@ def test_detect_supported_audio_formats_checks_complete_combinations():
         (_mod.AudioCodec.FLAC, 96000, 24, 2),
         (_mod.AudioCodec.PCM, 96000, 24, 2),
     ]
+
+
+@pytest.mark.parametrize(
+    ("max_channels", "offered"),
+    [(1, [1]), (2, [2, 1]), (6, [2, 1, 6]), (8, [2, 1, 6, 8])],
+)
+def test_detect_supported_audio_formats_offers_the_channels_the_device_takes(
+    max_channels: int, offered: list[int]
+) -> None:
+    """5.1 and 7.1 come after every stereo and mono format, and only when the device takes them."""
+
+    def check_output_settings(
+        *, device: int | str, samplerate: int, channels: int, dtype: str
+    ) -> None:
+        assert channels <= max_channels
+        if (samplerate, dtype) != (48000, "int24"):
+            raise ValueError("unsupported format")
+
+    device = AudioDevice(
+        index=0, name="Fake", output_channels=max_channels, sample_rate=48000.0, is_default=True
+    )
+    with patch.object(sounddevice, "check_output_settings", side_effect=check_output_settings):
+        formats = detect_supported_audio_formats(device)
+
+    low = [channels for channels in offered if channels <= 2]
+    high = [channels for channels in offered if channels > 2]
+    assert [(fmt.codec, fmt.channels) for fmt in formats] == [
+        (codec, channels)
+        for group in (low, high)
+        for codec in (AudioCodec.FLAC, AudioCodec.PCM)
+        for channels in group
+    ]
+
+
+@pytest.mark.parametrize(
+    ("host_api", "channels", "order"),
+    [
+        ("ALSA", 2, None),
+        ("ALSA", 6, (0, 1, 4, 5, 2, 3)),
+        ("ALSA", 8, (0, 1, 4, 5, 2, 3, 6, 7)),
+        ("Core Audio", 6, None),
+        ("Windows WASAPI", 8, None),
+    ],
+)
+def test_output_channel_order(host_api: str, channels: int, order: tuple[int, ...] | None) -> None:
+    """Only ALSA devices take 5.1 and 7.1 in another order than the stream has."""
+    with (
+        patch.object(sounddevice, "query_devices", return_value={"hostapi": 3}),
+        patch.object(sounddevice, "query_hostapis", return_value={"name": host_api}),
+    ):
+        assert output_channel_order(_alsa_only_device(), channels) == order
 
 
 @pytest.mark.parametrize(

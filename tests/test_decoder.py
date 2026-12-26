@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import av
 import numpy as np
+import pytest
+from aiosendspin.audio.codecs import create_encoder
 
 from sendspin.decoder import FlacDecoder
 
@@ -148,3 +150,28 @@ def test_decode_matches_reference_conversion_for_real_flac_packet() -> None:
 
     assert isinstance(result, bytearray)
     assert bytes(result) == expected
+
+
+@pytest.mark.parametrize("bit_depth", [16, 24])
+@pytest.mark.parametrize("channels", [6, 8])
+def test_decode_keeps_the_channel_order_of_the_stream(channels: int, bit_depth: int) -> None:
+    encoder = create_encoder("flac", sample_rate=48_000, bit_depth=bit_depth, channels=channels)
+    # A different value on every channel, in the 32-bit containers the encoder takes for 24 bit.
+    samples = np.tile(np.arange(1, channels + 1) * 1_000, (encoder.frame_samples, 1))
+    pcm = samples.astype("<i2") if bit_depth == 16 else samples.astype("<i4") << 8
+    packets = [packet for packet, _ in encoder.process(pcm.tobytes(), 0, 0) + encoder.flush()]
+    decoder = FlacDecoder(
+        _make_audio_format(
+            sample_rate=48_000,
+            channels=channels,
+            bit_depth=bit_depth,
+            codec_header=encoder.get_header() or b"",
+        )
+    )
+
+    decoded = b"".join(bytes(decoder.decode(packet)) for packet in packets)
+
+    frame = b"".join(
+        (1_000 * (channel + 1)).to_bytes(bit_depth // 8, "little") for channel in range(channels)
+    )
+    assert decoded == frame * encoder.frame_samples

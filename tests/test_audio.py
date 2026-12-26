@@ -53,6 +53,33 @@ def test_drop_correction_discards_one_frame_without_repeating_previous() -> None
     assert bytes(out) == b"\x01\x00\x03\x00"
 
 
+@pytest.mark.parametrize(
+    ("interval", "counter"),
+    [
+        ("_insert_every_n_frames", "_frames_inserted_since_log"),
+        ("_drop_every_n_frames", "_frames_dropped_since_log"),
+    ],
+)
+def test_sync_correction_keeps_six_channels_in_place(interval: str, counter: str) -> None:
+    player = AudioPlayer(lambda ts: ts, lambda ts: ts, now_us=lambda: 0)
+    player._format = PCMFormat(sample_rate=48_000, channels=6, bit_depth=24)  # noqa: SLF001
+    player._playback_state = PlaybackState.PLAYING  # noqa: SLF001
+    setattr(player, interval, 3)
+    frame = b"".join(channel.to_bytes(3, "little") for channel in range(1, 7))
+    player._queue.put(_QueuedChunk(server_timestamp_us=0, audio_data=frame * 30))  # noqa: SLF001
+
+    out = bytearray(len(frame) * 20)
+    player._audio_callback(  # noqa: SLF001
+        memoryview(out),
+        frames=20,
+        time=SimpleNamespace(outputBufferDacTime=0.0),
+        status=_NoCallbackStatus(),
+    )
+
+    assert getattr(player, counter)
+    assert bytes(out) == frame * 20
+
+
 def test_underflow_skips_to_the_audio_the_dac_plays_now() -> None:
     player = AudioPlayer(lambda ts: ts, lambda ts: ts, now_us=lambda: 10_000_000)
     player._format = SimpleNamespace(  # noqa: SLF001
