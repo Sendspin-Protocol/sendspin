@@ -19,11 +19,12 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
+import numpy as np
 import sounddevice
 from aiosendspin.client.time_sync import SendspinTimeFilter
 from sounddevice import CallbackFlags
 
-from sendspin.audio_devices import SOUNDDEVICE_DTYPE_MAP, AudioDevice
+from sendspin.audio_devices import SOUNDDEVICE_DTYPE_MAP, AudioDevice, output_channel_order
 
 try:
     from sendspin._volume import apply_volume as _c_apply_volume
@@ -32,7 +33,6 @@ except ImportError:
     logging.getLogger(__name__).info(
         "C volume extension unavailable; falling back to numpy (slower)"
     )
-    import numpy as np
 
 if TYPE_CHECKING:
     from aiosendspin.client import AudioFormat, PCMFormat
@@ -180,6 +180,7 @@ class AudioPlayer:
         self._now_us = now_us or (lambda: int(time.monotonic() * 1_000_000))
         self._is_clock_synced = is_clock_synced or (lambda: True)
         self._format: PCMFormat | None = None
+        self._channel_order: tuple[int, ...] | None = None
         self._queue: queue.Queue[_QueuedChunk] = queue.Queue()
         self._stream: sounddevice.RawOutputStream | None = None
         self._closed = False
@@ -268,6 +269,7 @@ class AudioPlayer:
         # The new stream has its own DAC timing, so schedule its start like a fresh stream.
         self.clear()
         self._format = pcm_format
+        self._channel_order = output_channel_order(device, pcm_format.channels)
 
         # Low latency settings for accurate playback (chunks arrive 5+ seconds early)
         self._stream = sounddevice.RawOutputStream(
@@ -1262,7 +1264,7 @@ class AudioPlayer:
             chunk_duration_us = (chunk_frames * 1_000_000) // self._format.sample_rate
             chunk = _QueuedChunk(
                 server_timestamp_us=server_timestamp_us,
-                audio_data=payload,
+                audio_data=self._to_device_channel_order(payload),
             )
             self._queue.put_nowait(chunk)
             # Track duration of queued audio
@@ -1288,6 +1290,16 @@ class AudioPlayer:
             self._queue.qsize(),
             self._queued_duration_us / 1_000_000,
         )
+
+    def _to_device_channel_order(self, payload: bytes | bytearray) -> bytes | bytearray:
+        """Return PCM audio with its channels in the order the device takes them."""
+        if self._channel_order is None:
+            return payload
+        assert self._format is not None
+        frames = np.frombuffer(payload, dtype=np.uint8).reshape(
+            -1, self._format.channels, self._format.bit_depth // 8
+        )
+        return frames[:, self._channel_order].tobytes()
 
     def _close_stream(self) -> None:
         """Close the audio output stream."""

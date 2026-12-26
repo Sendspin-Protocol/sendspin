@@ -19,6 +19,13 @@ SOUNDDEVICE_DTYPE_MAP: dict[int, str] = {
     32: "int32",
 }
 
+# For each device channel, the channel of a Sendspin stream it plays. Sendspin orders channels
+# like FLAC: FL, FR, FC, LFE, then the surrounds. ALSA puts the first surround pair before FC.
+_ALSA_CHANNEL_ORDERS: dict[int, tuple[int, ...]] = {
+    6: (0, 1, 4, 5, 2, 3),
+    8: (0, 1, 4, 5, 2, 3, 6, 7),
+}
+
 
 @dataclass(slots=True)
 class AudioDevice:
@@ -121,10 +128,18 @@ def _check_format(device: AudioDevice, rate: int, channels: int, dtype: str) -> 
             channels=channels,
             dtype=dtype,
         )
-        return True
+        # PortAudio's own PulseAudio devices use libpulse's default channel map, which has no
+        # 5.1 or 7.1. They accept those channel counts anyway.
+        return channels <= 2 or _host_api_name(device) != "PulseAudio"
     except (sounddevice.PortAudioError, ValueError):
         # sounddevice raises ValueError when the name matches no PortAudio device.
         return False
+
+
+def _host_api_name(device: AudioDevice) -> str:
+    """Return the name of the PortAudio host API that opens the device."""
+    host_api = sounddevice.query_devices(device.device_id, "output")["hostapi"]
+    return str(sounddevice.query_hostapis(host_api)["name"])
 
 
 def detect_supported_audio_formats(
@@ -134,37 +149,39 @@ def detect_supported_audio_formats(
 
     Returns formats for both PCM (raw) and FLAC (compressed) codecs. FLAC formats
     are preferred and listed first since they reduce bandwidth. FLAC decoding is
-    done client-side before playback.
+    done client-side before playback. All stereo and mono formats come before the 5.1 and
+    7.1 formats, so a server that takes the first format never sends 5.1 or 7.1.
 
     Args:
         device: Audio device to check formats against.
 
     Returns:
-        List of supported audio formats, with FLAC formats first (preferred).
+        List of supported audio formats: stereo and mono, then 5.1 and 7.1, each with
+        FLAC formats first (preferred).
     """
     sample_rates = [48000, 44100, 96000, 192000]
     bit_depths = [24, 16]
-    channel_counts = [2, 1]
-
-    supported_combinations = [
-        (rate, depth, channels)
-        for depth in bit_depths
-        for rate in sample_rates
-        for channels in channel_counts
-        if _check_format(device, rate, channels, SOUNDDEVICE_DTYPE_MAP[depth])
-    ]
-
-    # Build formats for both FLAC (preferred) and PCM
-    # FLAC is preferred as it reduces bandwidth while maintaining lossless quality
     supported: list[SupportedAudioFormat] = []
 
-    for codec in (AudioCodec.FLAC, AudioCodec.PCM):
-        for rate, depth, channels in supported_combinations:
-            supported.append(
-                SupportedAudioFormat(
-                    codec=codec, channels=channels, sample_rate=rate, bit_depth=depth
+    for channel_counts in ([2, 1], [6, 8]):
+        supported_combinations = [
+            (rate, depth, channels)
+            for depth in bit_depths
+            for rate in sample_rates
+            for channels in channel_counts
+            if channels <= device.output_channels
+            and _check_format(device, rate, channels, SOUNDDEVICE_DTYPE_MAP[depth])
+        ]
+
+        # Build formats for both FLAC (preferred) and PCM
+        # FLAC is preferred as it reduces bandwidth while maintaining lossless quality
+        for codec in (AudioCodec.FLAC, AudioCodec.PCM):
+            for rate, depth, channels in supported_combinations:
+                supported.append(
+                    SupportedAudioFormat(
+                        codec=codec, channels=channels, sample_rate=rate, bit_depth=depth
+                    )
                 )
-            )
 
     if not supported:
         logger.warning("Could not detect supported formats, using safe defaults")
@@ -247,6 +264,10 @@ def parse_audio_format(format_str: str) -> SupportedAudioFormat:
         channels = int(channels_str)
     except ValueError:
         raise ValueError(f"Invalid channel count '{channels_str}'. Expected an integer.") from None
+    if channels not in (1, 2, 6, 8):
+        raise ValueError(
+            f"Unsupported channel count '{channels}'. Supported: 1 (mono), 2 (stereo), 6 (5.1), 8 (7.1)"
+        )
 
     return SupportedAudioFormat(
         codec=codec, channels=channels, sample_rate=sample_rate, bit_depth=bit_depth
@@ -270,6 +291,23 @@ def validate_audio_format(fmt: SupportedAudioFormat, device: AudioDevice) -> boo
         return False
 
     return _check_format(device, fmt.sample_rate, fmt.channels, dtype)
+
+
+def output_channel_order(device: AudioDevice, channels: int) -> tuple[int, ...] | None:
+    """Return the order in which a device takes the channels of a stream.
+
+    Args:
+        device: Audio device the stream plays on.
+        channels: Channel count of the stream.
+
+    Returns:
+        For each device channel, the index of the stream channel it plays, or None when
+        the device takes the channels in stream order.
+    """
+    order = _ALSA_CHANNEL_ORDERS.get(channels)
+    if order is None or _host_api_name(device) != "ALSA":
+        return None
+    return order
 
 
 def list_alsa_devices() -> list[tuple[str, str]]:

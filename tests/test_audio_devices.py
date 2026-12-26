@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
@@ -11,15 +13,29 @@ from aiosendspin.models.player import SupportedAudioFormat
 from aiosendspin.models.types import AudioCodec
 
 import sendspin.audio_devices as _mod
+from sendspin.cli import _resolve_preferred_format
 from sendspin.audio_devices import (
     AudioDevice,
     _check_format,
     _try_alsa_device,
     detect_supported_audio_formats,
     list_openable_alsa_devices,
+    output_channel_order,
+    parse_audio_format,
     resolve_audio_device,
+    validate_audio_format,
     warn_if_no_required_format,
 )
+
+
+@contextmanager
+def _host_api(name: str) -> Iterator[None]:
+    """Make every device belong to this PortAudio host API."""
+    with (
+        patch.object(sounddevice, "query_devices", return_value={"hostapi": 3}),
+        patch.object(sounddevice, "query_hostapis", return_value={"name": name}),
+    ):
+        yield
 
 
 def test_try_alsa_device_returns_device_when_portaudio_accepts():
@@ -180,6 +196,98 @@ def test_detect_supported_audio_formats_checks_complete_combinations():
 
 
 @pytest.mark.parametrize(
+    ("max_channels", "offered"),
+    [(1, [1]), (2, [2, 1]), (6, [2, 1, 6]), (8, [2, 1, 6, 8])],
+)
+def test_detect_supported_audio_formats_offers_the_channels_the_device_takes(
+    max_channels: int, offered: list[int]
+) -> None:
+    """5.1 and 7.1 come after every stereo and mono format, and only when the device takes them."""
+
+    def check_output_settings(
+        *, device: int | str, samplerate: int, channels: int, dtype: str
+    ) -> None:
+        assert channels <= max_channels
+        if (samplerate, dtype) != (48000, "int24"):
+            raise ValueError("unsupported format")
+
+    device = AudioDevice(
+        index=0, name="Fake", output_channels=max_channels, sample_rate=48000.0, is_default=True
+    )
+    with (
+        _host_api("ALSA"),
+        patch.object(sounddevice, "check_output_settings", side_effect=check_output_settings),
+    ):
+        formats = detect_supported_audio_formats(device)
+
+    low = [channels for channels in offered if channels <= 2]
+    high = [channels for channels in offered if channels > 2]
+    assert [(fmt.codec, fmt.channels) for fmt in formats] == [
+        (codec, channels)
+        for group in (low, high)
+        for codec in (AudioCodec.FLAC, AudioCodec.PCM)
+        for channels in group
+    ]
+
+
+@pytest.mark.parametrize(
+    ("host_api", "channels", "order"),
+    [
+        ("ALSA", 2, None),
+        ("ALSA", 6, (0, 1, 4, 5, 2, 3)),
+        ("ALSA", 8, (0, 1, 4, 5, 2, 3, 6, 7)),
+        ("Core Audio", 6, None),
+        ("Windows WASAPI", 8, None),
+    ],
+)
+def test_output_channel_order(host_api: str, channels: int, order: tuple[int, ...] | None) -> None:
+    """Only ALSA devices take 5.1 and 7.1 in another order than the stream has."""
+    with _host_api(host_api):
+        assert output_channel_order(_alsa_only_device(), channels) == order
+
+
+@pytest.mark.parametrize(
+    ("host_api", "name", "offered", "order"),
+    [
+        ("PulseAudio", "Default Sink", {1, 2}, None),
+        ("ALSA", "pulse", {1, 2, 6, 8}, (0, 1, 4, 5, 2, 3)),
+    ],
+)
+def test_pulseaudio_takes_surround_only_through_alsa(
+    host_api: str, name: str, offered: set[int], order: tuple[int, ...] | None
+) -> None:
+    """PortAudio's own PulseAudio devices accept 5.1 and 7.1, but don't play them right."""
+    device = AudioDevice(
+        index=0, name=name, output_channels=32, sample_rate=48000.0, is_default=True
+    )
+    with _host_api(host_api), patch.object(sounddevice, "check_output_settings"):
+        formats = detect_supported_audio_formats(device)
+        accepted = {
+            channels
+            for channels in (1, 2, 6, 8)
+            if validate_audio_format(parse_audio_format(f"flac:48000:24:{channels}"), device)
+        }
+        channel_order = output_channel_order(device, 6)
+
+    assert {fmt.channels for fmt in formats} == offered
+    assert accepted == offered
+    assert channel_order == order
+
+
+@pytest.mark.parametrize("channels", [6, 8])
+def test_explicit_surround_format_is_refused_on_a_native_pulseaudio_device(channels: int) -> None:
+    device = AudioDevice(
+        index=0, name="Sink", output_channels=32, sample_rate=48000.0, is_default=True
+    )
+    with (
+        _host_api("PulseAudio"),
+        patch.object(sounddevice, "check_output_settings"),
+        pytest.raises(ValueError, match="is not supported by device 'Sink'"),
+    ):
+        _resolve_preferred_format(f"flac:48000:24:{channels}", device)
+
+
+@pytest.mark.parametrize(
     ("fmt", "warns"),
     [
         (
@@ -202,3 +310,16 @@ def test_warn_if_no_required_format(
         warn_if_no_required_format([fmt])
 
     assert bool(caplog.records) == warns
+
+
+@pytest.mark.parametrize("channels", [1, 2, 6, 8])
+def test_parse_audio_format_accepts_the_documented_channel_counts(channels: int) -> None:
+    assert parse_audio_format(f"flac:48000:24:{channels}") == SupportedAudioFormat(
+        codec=AudioCodec.FLAC, channels=channels, sample_rate=48000, bit_depth=24
+    )
+
+
+@pytest.mark.parametrize("channels", [-1, 0, 3, 4, 5, 7, 9])
+def test_parse_audio_format_rejects_other_channel_counts(channels: int) -> None:
+    with pytest.raises(ValueError, match=f"Unsupported channel count '{channels}'"):
+        parse_audio_format(f"pcm:48000:16:{channels}")
