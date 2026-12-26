@@ -46,6 +46,7 @@ class RecordingOutputStream:
         self.latency = self.output_latency or self._block_duration
         self._blocksize = blocksize
         self._callback = callback
+        self._block_dac_times: list[float] = []
         self._asking = threading.Lock()
         self._stopped = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -85,6 +86,12 @@ class RecordingOutputStream:
                     sounddevice.CallbackFlags(),
                 )
                 self.written.extend(block)
+                self._block_dac_times.append(now + self.latency)
+
+    def played_at(self, frame: int) -> float:
+        """Return when the device plays a frame it wrote, in seconds on the monotonic clock."""
+        block, offset = divmod(frame, self._blocksize)
+        return self._block_dac_times[block] + offset / self.samplerate
 
     def played_frames(self) -> list[list[int]]:
         """Return the distinct frames written, without the silence before the start."""

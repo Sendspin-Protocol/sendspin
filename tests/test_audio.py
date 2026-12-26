@@ -414,6 +414,31 @@ def test_clear_from_keeps_the_playback_and_sync_state() -> None:
     assert state() == before == (PlaybackState.PLAYING, 1_000_000, 1_005_000, 1, 480, 3_000)
 
 
+def test_gap_while_audio_is_queued_is_filled_with_silence() -> None:
+    player = _mono_player()
+    _submit_chunks(player, first_value=1, chunks=2)
+    played = _play(player, 5)
+
+    player.submit(1_000_000 + 4 * _CHUNK_US, (121).to_bytes(2, "little") * 10)
+    played += _play(player, 45)
+
+    assert played == [*range(1, 21), *[0] * 20, *[121] * 10]
+
+
+def test_gap_after_the_output_ran_dry_starts_afresh() -> None:
+    player = _mono_player()
+    _submit_chunks(player, first_value=1, chunks=2)
+    # The device plays all of the audio and then 15 ms of silence.
+    assert _play(player, 35) == [*range(1, 21), *[0] * 15]
+
+    player.submit(1_000_000 + 4 * _CHUNK_US, (121).to_bytes(2, "little") * 10)
+
+    # No silence is queued for the gap: the new audio is scheduled at its own time.
+    assert [len(chunk.audio_data) // 2 for chunk in player._queue.queue] == [10]  # noqa: SLF001
+    assert player._playback_state is PlaybackState.WAITING_FOR_START  # noqa: SLF001
+    assert player._scheduled_start_loop_time_us == 1_000_000 + 4 * _CHUNK_US  # noqa: SLF001
+
+
 def test_replacement_at_44100_hz_repeats_no_frame_the_device_took() -> None:
     # A chunk of 1102 frames lasts 24988.66 us, and timestamps are whole microseconds.
     player = _mono_player(sample_rate=44_100)

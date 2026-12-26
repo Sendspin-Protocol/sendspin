@@ -1188,6 +1188,15 @@ class AudioPlayer:
             )
             return
 
+        if (
+            self._expected_next_timestamp is not None
+            and self._nearest_frame_count(server_timestamp_us - self._expected_next_timestamp) > 0
+            and self.is_drained()
+        ):
+            # The output ran out of audio and already played part of this gap as silence,
+            # so start afresh at this chunk instead of filling the whole gap.
+            self.clear()
+
         now_us = self._now_us()
 
         # On first real chunk, schedule start time aligned to server timeline

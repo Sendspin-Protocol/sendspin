@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 
 import numpy as np
@@ -211,6 +212,33 @@ async def test_audio_the_device_already_took_plays_on_after_a_timestamped_clear(
 
     taken_until_frame = _frame_at(taken_until_us, stream_start_us, sample_rate)
     _assert_switched_seamlessly(output, taken_until_frame, taken_until_frame + sample_rate // 2)
+
+
+async def test_late_replacement_plays_at_its_own_time(tmp_path: Path) -> None:
+    async with connected_player(tmp_path, 2) as server:
+        stream, _, output = await _start_stream(server)
+        cut_us = next(
+            start
+            for start in _buffered_chunk_starts(output)
+            if start >= server.clock.now_us() + 1_000_000
+        )
+
+        assert await stream.clear_from(cut_us)
+        # The device ran out of the audio before the cut when the replacement comes.
+        await _play_until(server, cut_us)
+        stream.prepare_audio(_audio(_REPLACEMENT, 0, SAMPLE_RATE), AudioFormat(SAMPLE_RATE, 16, 2))
+        replacement_start_us = await stream.commit_audio()
+        device_to_server_us = server.clock.now_us() - time.monotonic() * 1_000_000
+        await _play_until(server, replacement_start_us + 500_000)
+        stream.stop()
+
+    assert replacement_start_us > cut_us
+    sources, positions = _played(output)
+    first_sound = int(np.flatnonzero(_frames(output).any(axis=1))[0])
+    first_replacement = sources.index(_REPLACEMENT)
+    played_at_us = output.played_at(first_sound + first_replacement) * 1_000_000
+    due_at_us = replacement_start_us + positions[first_replacement] * 1_000_000 / SAMPLE_RATE
+    assert abs(played_at_us + device_to_server_us - due_at_us) < 5_000
 
 
 @pytest.mark.usefixtures("exact_output")
