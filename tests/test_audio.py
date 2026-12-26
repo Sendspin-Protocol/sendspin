@@ -318,3 +318,93 @@ def test_start_output_starts_stream_below_startup_buffer(monkeypatch) -> None:
     player._stream_executor.shutdown(wait=True)  # noqa: SLF001
 
     assert stream.started
+
+
+_CHUNK_US = 10_000
+
+
+def _mono_player() -> AudioPlayer:
+    """Return a 1 kHz mono player, so a frame lasts a millisecond."""
+    player = AudioPlayer(lambda ts: ts, lambda ts: ts, now_us=lambda: 0)
+    player._format = PCMFormat(sample_rate=1_000, channels=1, bit_depth=16)  # noqa: SLF001
+    return player
+
+
+def _submit_chunks(player: AudioPlayer, first_value: int, chunks: int) -> None:
+    """Submit chunks of ten frames from 1 s on, each frame one more than the frame before it."""
+    for chunk in range(chunks):
+        values = range(first_value + chunk * 10, first_value + (chunk + 1) * 10)
+        player.submit(
+            1_000_000 + chunk * _CHUNK_US, b"".join(value.to_bytes(2, "little") for value in values)
+        )
+
+
+def _play(player: AudioPlayer, frames: int) -> list[int]:
+    """Let the device take frames from a playing player and return their values."""
+    player._playback_state = PlaybackState.PLAYING  # noqa: SLF001
+    out = bytearray(frames * 2)
+    player._audio_callback(  # noqa: SLF001
+        memoryview(out),
+        frames=frames,
+        time=SimpleNamespace(currentTime=0.0, outputBufferDacTime=0.0),
+        status=_NoCallbackStatus(),
+    )
+    return [int.from_bytes(out[i : i + 2], "little") for i in range(0, len(out), 2)]
+
+
+def test_clear_from_replaces_the_queued_audio_from_the_timestamp_on() -> None:
+    player = _mono_player()
+    _submit_chunks(player, first_value=1, chunks=4)
+
+    player.clear_from(1_000_000 + 2 * _CHUNK_US)
+
+    assert player._queued_duration_us == 2 * _CHUNK_US  # noqa: SLF001
+    player.submit(1_000_000 + 2 * _CHUNK_US, (121).to_bytes(2, "little") * 10)
+    assert _play(player, 30) == [*range(1, 21), *[121] * 10]
+
+
+def test_clear_from_later_than_the_queued_audio_keeps_all_of_it() -> None:
+    player = _mono_player()
+    _submit_chunks(player, first_value=1, chunks=2)
+
+    player.clear_from(1_000_000 + 2 * _CHUNK_US)
+
+    assert player._queued_duration_us == 2 * _CHUNK_US  # noqa: SLF001
+    player.submit(1_000_000 + 2 * _CHUNK_US, (121).to_bytes(2, "little") * 10)
+    assert _play(player, 30) == [*range(1, 21), *[121] * 10]
+
+
+def test_chunk_the_device_took_plays_on_after_clear_from() -> None:
+    player = _mono_player()
+    _submit_chunks(player, first_value=1, chunks=4)
+    played = _play(player, 15)
+
+    # The second chunk is half played, so the replacement continues where that chunk ends.
+    player.clear_from(1_000_000)
+    _submit_chunks(player, first_value=101, chunks=4)
+    played += _play(player, 25)
+
+    assert played == [*range(1, 21), *range(121, 141)]
+
+
+def test_clear_from_keeps_the_playback_and_sync_state() -> None:
+    player = _mono_player()
+    _submit_chunks(player, first_value=1, chunks=4)
+    _play(player, 5)
+    player._drop_every_n_frames = 480  # noqa: SLF001
+    player._sync_error_filter.update(measurement=3_000, max_error=5_000, time_added=1)  # noqa: SLF001
+
+    def state() -> tuple[object, ...]:
+        return (
+            player._playback_state,  # noqa: SLF001
+            player._scheduled_start_loop_time_us,  # noqa: SLF001
+            player._server_ts_cursor_us,  # noqa: SLF001
+            len(player._dac_loop_calibrations),  # noqa: SLF001
+            player._drop_every_n_frames,  # noqa: SLF001
+            player._sync_error_filter.offset,  # noqa: SLF001
+        )
+
+    before = state()
+    player.clear_from(1_000_000 + 2 * _CHUNK_US)
+
+    assert state() == before == (PlaybackState.PLAYING, 1_000_000, 1_005_000, 1, 480, 3_000)

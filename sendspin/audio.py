@@ -394,6 +394,37 @@ class AudioPlayer:
         self._callback_time_total_us = 0
         self._callback_count = 0
 
+    def clear_from(self, server_timestamp_us: int) -> None:
+        """
+        Drop the queued audio chunks that start at or after a server timestamp.
+
+        The earlier audio keeps playing on the same timeline. A chunk the output
+        already took still plays, and audio submitted afterwards is trimmed up to
+        where the kept audio ends.
+
+        Args:
+            server_timestamp_us: Server timestamp to clear from.
+        """
+        audio_format = self._format
+        if self._closed or audio_format is None:
+            return
+
+        dropped_from_us: int | None = None
+        dropped_duration_us = 0
+        # The queue's own lock keeps the audio callback from taking a chunk meanwhile.
+        with self._queue.mutex:
+            chunks = self._queue.queue
+            while chunks and chunks[-1].server_timestamp_us >= server_timestamp_us:
+                chunk = chunks.pop()
+                dropped_from_us = chunk.server_timestamp_us
+                chunk_frames = len(chunk.audio_data) // audio_format.frame_size
+                dropped_duration_us += (chunk_frames * 1_000_000) // audio_format.sample_rate
+        if dropped_from_us is None:
+            return
+        # Queued audio has no gaps, so the kept audio ends where the dropped audio started.
+        self._expected_next_timestamp = dropped_from_us
+        self._queued_duration_us = max(0, self._queued_duration_us - dropped_duration_us)
+
     def _audio_callback(  # noqa: PLR0915
         self,
         outdata: memoryview,
