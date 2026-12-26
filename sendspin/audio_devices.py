@@ -128,10 +128,18 @@ def _check_format(device: AudioDevice, rate: int, channels: int, dtype: str) -> 
             channels=channels,
             dtype=dtype,
         )
-        return True
+        # PortAudio's own PulseAudio devices use libpulse's default channel map, which has no
+        # 5.1 or 7.1. They accept those channel counts anyway.
+        return channels <= 2 or _host_api_name(device) != "PulseAudio"
     except (sounddevice.PortAudioError, ValueError):
         # sounddevice raises ValueError when the name matches no PortAudio device.
         return False
+
+
+def _host_api_name(device: AudioDevice) -> str:
+    """Return the name of the PortAudio host API that opens the device."""
+    host_api = sounddevice.query_devices(device.device_id, "output")["hostapi"]
+    return str(sounddevice.query_hostapis(host_api)["name"])
 
 
 def detect_supported_audio_formats(
@@ -297,10 +305,9 @@ def output_channel_order(device: AudioDevice, channels: int) -> tuple[int, ...] 
         the device takes the channels in stream order.
     """
     order = _ALSA_CHANNEL_ORDERS.get(channels)
-    if order is None:
+    if order is None or _host_api_name(device) != "ALSA":
         return None
-    host_api = sounddevice.query_devices(device.device_id, "output")["hostapi"]
-    return order if sounddevice.query_hostapis(host_api)["name"] == "ALSA" else None
+    return order
 
 
 def list_alsa_devices() -> list[tuple[str, str]]:
